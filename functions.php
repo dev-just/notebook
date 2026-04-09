@@ -5,10 +5,7 @@ if (session_status() === PHP_SESSION_NONE) {
 
 require_once __DIR__ . '/db.php';
 
-define('NOTES_DIR', __DIR__ . '/data/notes');
-
 function boot() {
-    if (!is_dir(NOTES_DIR)) mkdir(NOTES_DIR, 0777, true);
     getDb();
 }
 boot();
@@ -16,30 +13,21 @@ boot();
 function findUser(string $email): ?array {
     $stmt = getDb()->prepare('SELECT * FROM students WHERE email = ?');
     $stmt->execute([$email]);
-    $row = $stmt->fetch();
-    return $row ?: null;
+    return $stmt->fetch() ?: null;
 }
 
 function registerUser(string $login, string $password, string $name, string $email): ?string {
     if (findUser($email)) return 'Email уже зарегистрирован';
-    $parts      = explode(' ', trim($name), 2);
-    $first_name = $parts[0];
-    $last_name  = $parts[1] ?? '';
-    $stmt = getDb()->prepare(
+    $parts = explode(' ', trim($name), 2);
+    $stmt  = getDb()->prepare(
         'INSERT INTO students (first_name, last_name, email, password, created_at) VALUES (?, ?, ?, ?, ?)'
     );
-    $stmt->execute([
-        $first_name,
-        $last_name,
-        $email,
-        password_hash($password, PASSWORD_BCRYPT),
-        date('Y-m-d'),
-    ]);
+    $stmt->execute([$parts[0], $parts[1] ?? '', $email, password_hash($password, PASSWORD_BCRYPT), date('Y-m-d')]);
     return null;
 }
 
-function loginUser(string $login, string $password): ?array {
-    $u = findUser($login);
+function loginUser(string $email, string $password): ?array {
+    $u = findUser($email);
     if (!$u || !password_verify($password, $u['password'])) return null;
     return $u;
 }
@@ -51,8 +39,6 @@ function updateUser(string $email, array $fields): void {
     $vals[] = $email;
     getDb()->prepare("UPDATE students SET $set WHERE email = ?")->execute($vals);
 }
-
-/* ── AUTH ───────────────────────────────────────────────── */
 
 function requireAuth(): void {
     if (empty($_SESSION['user_login'])) {
@@ -70,71 +56,90 @@ function currentUser(): ?array {
     return $e ? findUser($e) : null;
 }
 
+function getCurrentUser(): ?array {
+    return currentUser();
+}
+
+function getUserSetting(int $studentId, string $key): ?string {
+    $stmt = getDb()->prepare("SELECT $key FROM user_settings WHERE student_id = ?");
+    $stmt->execute([$studentId]);
+    $row = $stmt->fetch();
+    return $row ? $row[$key] : null;
+}
+
+function setUserSetting(int $studentId, string $key, string $value): void {
+    $db   = getDb();
+    $stmt = $db->prepare('SELECT student_id FROM user_settings WHERE student_id = ?');
+    $stmt->execute([$studentId]);
+    if ($stmt->fetch()) {
+        $db->prepare("UPDATE user_settings SET $key = ? WHERE student_id = ?")->execute([$value, $studentId]);
+    } else {
+        $db->prepare("INSERT INTO user_settings (student_id, $key) VALUES (?, ?)")->execute([$studentId, $value]);
+    }
+}
+
 function getTheme(): string {
+    $u = currentUser();
+    if ($u) {
+        $t = getUserSetting($u['id'], 'theme');
+        if ($t) return $t;
+    }
     return $_COOKIE['theme'] ?? 'light';
 }
 
-/* ── NOTES ──────────────────────────────────────────────── */
+function getUserNotes(string $email): array {
+    $u = findUser($email);
+    if (!$u) return [];
+    $stmt = getDb()->prepare(
+        'SELECT id, title, text, created_at AS created, updated_at AS updated FROM notes WHERE student_id = ? ORDER BY updated_at DESC'
+    );
+    $stmt->execute([$u['id']]);
+    return $stmt->fetchAll();
+}
 
-function nextNoteId(string $login): int {
-    $files = glob(NOTES_DIR . '/' . $login . '_*.txt') ?: [];
-    $max   = 0;
-    foreach ($files as $f) {
-        if (preg_match('/_(\d+)\.txt$/', $f, $m)) {
-            $max = max($max, (int)$m[1]);
-        }
+function getNote(int $id, string $email): ?array {
+    $u = findUser($email);
+    if (!$u) return null;
+    $stmt = getDb()->prepare(
+        'SELECT id, title, text, created_at AS created, updated_at AS updated FROM notes WHERE id = ? AND student_id = ?'
+    );
+    $stmt->execute([$id, $u['id']]);
+    return $stmt->fetch() ?: null;
+}
+
+function saveNote(string $email, int $id, string $title, string $text, string $created = ''): bool {
+    $u   = findUser($email);
+    if (!$u) return false;
+    $now = date('Y-m-d H:i:s');
+    if ($id === 0) {
+        $stmt = getDb()->prepare(
+            'INSERT INTO notes (student_id, title, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+        );
+        $stmt->execute([$u['id'], $title, $text, $created ?: $now, $now]);
+    } else {
+        $stmt = getDb()->prepare(
+            'UPDATE notes SET title = ?, text = ?, updated_at = ? WHERE id = ? AND student_id = ?'
+        );
+        $stmt->execute([$title, $text, $now, $id, $u['id']]);
     }
-    return $max + 1;
+    return true;
 }
 
-function noteFilePath(string $login, int $id): string {
-    return NOTES_DIR . '/' . $login . '_' . $id . '.txt';
+function deleteNote(string $email, int $id): bool {
+    $u = findUser($email);
+    if (!$u) return false;
+    $stmt = getDb()->prepare('DELETE FROM notes WHERE id = ? AND student_id = ?');
+    $stmt->execute([$id, $u['id']]);
+    return $stmt->rowCount() > 0;
 }
 
-function parseNote(string $path): array {
-    $raw = file_get_contents($path);
-    preg_match('/^title:\s*(.+)$/m',   $raw, $t);
-    preg_match('/^created:\s*(.+)$/m', $raw, $c);
-    preg_match('/^updated:\s*(.+)$/m', $raw, $u);
-    $body = '';
-    if (($pos = strpos($raw, "\n---\n")) !== false) {
-        $body = trim(substr($raw, $pos + 5));
-    }
-    return [
-        'title'   => trim($t[1] ?? ''),
-        'created' => trim($c[1] ?? ''),
-        'updated' => trim($u[1] ?? ''),
-        'text'    => $body,
-    ];
+function getNextNoteId(string $email): int {
+    return 0;
 }
 
-function saveNote(string $login, int $id, string $title, string $text, string $created = ''): bool {
-    $now  = date('Y-m-d H:i:s');
-    $cAt  = $created ?: $now;
-    $data = "title: {$title}\ncreated: {$cAt}\nupdated: {$now}\n---\n{$text}";
-    $path = noteFilePath($login, $id);
-    return file_put_contents($path, $data, LOCK_EX) !== false;
+function saveNoteFile(string $email, int $id, string $title, string $text, string $created = ''): bool {
+    return saveNote($email, $id, $title, $text, $created);
 }
-
-function getUserNotes(string $login): array {
-    $files = glob(NOTES_DIR . '/' . $login . '_*.txt') ?: [];
-    $notes = [];
-    foreach ($files as $f) {
-        if (!preg_match('/_(\d+)\.txt$/', $f, $m)) continue;
-        $n       = parseNote($f);
-        $n['id'] = (int)$m[1];
-        $notes[] = $n;
-    }
-    usort($notes, fn($a, $b) => strcmp($b['updated'], $a['updated']));
-    return $notes;
-}
-
-function deleteNote(string $login, int $id): bool {
-    $path = noteFilePath($login, $id);
-    return file_exists($path) && unlink($path);
-}
-
-/* ── VALIDATION ─────────────────────────────────────────── */
 
 function vLogin(string $v): ?string {
     return preg_match('/^[a-zA-Z0-9_]{3,20}$/', $v)
@@ -142,43 +147,29 @@ function vLogin(string $v): ?string {
 }
 function vPassword(string $v): ?string {
     if (strlen($v) < 6) return 'Пароль: минимум 6 символов';
-    if (preg_match('/[\'"\\\\\x00\x1a]/', $v))
-        return 'Пароль содержит недопустимые символы';
+    if (preg_match('/[\'"\\\\\x00\x1a]/', $v)) return 'Пароль содержит недопустимые символы';
     return null;
 }
 function vName(string $v): ?string {
-    if (!preg_match('/^[\p{L}\s\-]{2,50}$/u', $v))
-        return 'Имя: только буквы, 2–50 символов';
-    if (preg_match('/[\'"\\\\\x00\x1a;<>]/', $v))
-        return 'Имя содержит недопустимые символы';
+    if (!preg_match('/^[\p{L}\s\-]{2,50}$/u', $v)) return 'Имя: только буквы, 2–50 символов';
+    if (preg_match('/[\'"\\\\\x00\x1a;<>]/', $v)) return 'Имя содержит недопустимые символы';
     return null;
 }
 function vEmail(string $v): ?string {
-    if (!filter_var($v, FILTER_VALIDATE_EMAIL))
-        return 'Введите корректный email';
-    if (preg_match('/[\'"\\\\\x00\x1a;<>]/', $v))
-        return 'Email содержит недопустимые символы';
+    if (!filter_var($v, FILTER_VALIDATE_EMAIL)) return 'Введите корректный email';
+    if (preg_match('/[\'"\\\\\x00\x1a;<>]/', $v)) return 'Email содержит недопустимые символы';
     return null;
 }
+function vTitle(string $v): ?string {
+    $l = mb_strlen(trim($v));
+    return ($l >= 3 && $l <= 100) ? null : 'Заголовок: 3–100 символов';
+}
 
-// Aliases used by register.php
 function validateLogin(string $v): ?string    { return vLogin($v); }
 function validatePassword(string $v): ?string { return vPassword($v); }
 function validateName(string $v): ?string     { return vName($v); }
 function validateEmail(string $v): ?string    { return vEmail($v); }
 function validateTitle(string $v): ?string    { return vTitle($v); }
-
-// Aliases used by index.php
-function getCurrentUser(): ?array             { return currentUser(); }
-function getNextNoteId(string $login): int    { return nextNoteId($login); }
-function saveNoteFile(string $login, int $id, string $title, string $text, string $created = ''): bool {
-    return saveNote($login, $id, $title, $text, $created);
-}
-function parseNoteFile(string $path): array   { return parseNote($path); }
-function vTitle(string $v): ?string {
-    $l = mb_strlen(trim($v));
-    return ($l >= 3 && $l <= 100) ? null : 'Заголовок: 3–100 символов';
-}
 
 function h(string $s): string {
     return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');

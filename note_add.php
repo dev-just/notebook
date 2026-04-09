@@ -12,8 +12,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $values = compact('title', 'text');
     $error = validateTitle($title);
     if (!$error) {
-        $id = getNextNoteId($_SESSION['user_login']);
-        saveNoteFile($_SESSION['user_login'], $id, $title, $text);
+        saveNote($_SESSION['user_login'], 0, $title, $text);
         header('Location: notes.php'); exit();
     }
 }

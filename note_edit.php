@@ -3,13 +3,12 @@ require_once 'functions.php';
 requireAuth();
 $theme = getTheme();
 
-$id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
-$login = $_SESSION['user_login'];
-$filepath = noteFilePath($login, $id);
+$id    = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
+$email = $_SESSION['user_login'];
+$note  = getNote($id, $email);
 
-if (!$id || !file_exists($filepath)) { header('Location: notes.php'); exit(); }
+if (!$id || !$note) { header('Location: notes.php'); exit(); }
 
-$note = parseNoteFile($filepath);
 $error = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -17,7 +16,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $text  = trim($_POST['text'] ?? '');
     $error = validateTitle($title);
     if (!$error) {
-        saveNoteFile($login, $id, $title, $text, $note['created']);
+        saveNote($email, $id, $title, $text, $note['created']);
         header('Location: notes.php'); exit();
     }
     $note['title'] = $title;

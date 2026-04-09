@@ -24,6 +24,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'last_name'  => $parts[1] ?? '',
             'email'      => $newEmail,
         ]);
+        setUserSetting($user['id'], 'theme', $newTheme);
         setcookie('theme', $newTheme, time() + 365 * 86400, '/');
         $_SESSION['user_login'] = $newEmail;
         $user    = findUser($newEmail);
