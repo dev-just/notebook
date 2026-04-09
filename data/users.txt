@@ -1,0 +1,2 @@
+admin|$2y$12$VBvzmuWMW9buFwrKVET2OeOPiCyDcAKfxsizt0U2biHL0Q72L/I02|Admin|admin@mail.ru|light|2026-04-02 08:03:36
+amogus|$2y$12$8jVTPDZ3d4Bkh0WmDunJa.clkjl7au5jbmmJDmYiAsjDKRoyoGUsW|amogus|admin@mail.ru|light|2026-04-03 10:50:54
